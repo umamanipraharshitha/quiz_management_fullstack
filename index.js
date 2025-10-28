@@ -12,7 +12,7 @@ app.use(cors());
 app.use(express.json());
 
 // Connect to MongoDB
-mongoose.connect("mongodb+srv://cse:hi@cluster0.u8whvzd.mongodb.net/fsd_quiz_app", {
+mongoose.connect("your_url here", {
   useNewUrlParser: true,
   useUnifiedTopology: true,
 })
