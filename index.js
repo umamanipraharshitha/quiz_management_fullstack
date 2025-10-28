@@ -1,120 +1,285 @@
-
-
 const express = require("express");
+const mongoose = require("mongoose");
 const cors = require("cors");
-const { MongoClient, ObjectId } = require("mongodb");
-const bodyParser = require("body-parser");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 
 const app = express();
-const uri = "mongodb+srv://cse:hi@cluster0.u8whvzd.mongodb.net/"; // Replace with your MongoDB URI
-const client = new MongoClient(uri);
+const PORT = process.env.PORT || 5000;
+const JWT_SECRET = "your_jwt_secret"; // Use strong secret in production!
 
 app.use(cors());
-app.use(bodyParser.json());
+app.use(express.json());
 
-let collection;
+// Connect to MongoDB
+mongoose.connect("mongodb+srv://cse:hi@cluster0.u8whvzd.mongodb.net/fsd_quiz_app", {
+  useNewUrlParser: true,
+  useUnifiedTopology: true,
+})
+.then(() => console.log("MongoDB connected"))
+.catch((err) => console.error(err));
 
-// Connect to MongoDB and initialize collection
-async function connectToDatabase() {
-  try {
-    await client.connect();
-    const db = client.db("todoDB");
-    collection = db.collection("tasks");
-    console.log("Connected to the database.");
-  } catch (error) {
-    console.error("Error connecting to the database:", error);
-    process.exit(1); // Exit the process if the DB connection fails
-  }
-}
-
-// Get all tasks
-app.get("/tasks", async (req, res) => {
-  try {
-    const tasks = await collection.find().toArray();
-    res.json(tasks || []);  // Ensure empty array if no tasks found
-  } catch (error) {
-    console.error("Error fetching tasks:", error);
-    res.status(500).json({ message: "Error fetching tasks" });
-  }
+// Schemas
+const UserSchema = new mongoose.Schema({
+  fullName: String,
+  email: { type: String, unique: true },
+  username: { type: String, unique: true },
+  password: String,
+  role: { type: String, enum: ["user", "admin", "superadmin"], default: "user" },
+  marks: { type: Number, default: 0 },
 });
 
-// Add new task
-app.post("/tasks", async (req, res) => {
-  try {
-    const task = { text: req.body.text, completed: false };
-    const result = await collection.insertOne(task);
-    res.json(result.ops[0]);  // Return the inserted task
-  } catch (error) {
-    console.error("Error adding task:", error);
-    res.status(500).json({ message: "Error adding task" });
-  }
+const QuestionSchema = new mongoose.Schema({
+  question: String,
+  options: [String],
+  correctAnswer: String,
 });
 
-// Mark task complete
-app.put("/tasks/:id", async (req, res) => {
-  try {
-    const id = req.params.id;
-    const result = await collection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { completed: true } }
-    );
-    if (result.modifiedCount > 0) {
-      res.json({ success: true });
-    } else {
-      res.status(404).json({ message: "Task not found" });
-    }
-  } catch (error) {
-    console.error("Error marking task complete:", error);
-    res.status(500).json({ message: "Error marking task complete" });
-  }
-});
+const User = mongoose.model("User", UserSchema);
+const Question = mongoose.model("Question", QuestionSchema);
 
-// Delete task
-app.delete("/tasks/:id", async (req, res) => {
-  try {
-    const id = req.params.id;
-    const result = await collection.deleteOne({ _id: new ObjectId(id) });
-    if (result.deletedCount > 0) {
-      res.json({ success: true });
-    } else {
-      res.status(404).json({ message: "Task not found" });
-    }
-  } catch (error) {
-    console.error("Error deleting task:", error);
-    res.status(500).json({ message: "Error deleting task" });
-  }
-});
+// Middleware: verify JWT and set req.user
+const authMiddleware = (req, res, next) => {
+  const token = req.headers["authorization"];
+  if (!token) return res.status(401).json({ message: "Unauthorized, token missing" });
 
-// Update task text
-app.put("/tasks/update/:id", async (req, res) => {
   try {
-    const id = req.params.id;
-    const { text } = req.body;
-    const result = await collection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { text } }  // Update task text
-    );
-    if (result.modifiedCount > 0) {
-      res.json({ success: true });
-    } else {
-      res.status(404).json({ message: "Task not found" });
-    }
-  } catch (error) {
-    console.error("Error updating task:", error);
-    res.status(500).json({ message: "Error updating task" });
+    const decoded = jwt.verify(token.split(" ")[1], JWT_SECRET);
+    req.user = decoded;
+    next();
+  } catch {
+    return res.status(401).json({ message: "Unauthorized, invalid token" });
   }
-});
+};
 
-// Connect to the database and start the server
-connectToDatabase()
-  .then(() => {
-    app.listen(5000, () => {
-      console.log("Server running on http://localhost:5000");
+// Middleware: check admin role
+const adminMiddleware = (req, res, next) => {
+  if (req.user.role !== "admin" && req.user.role !== "superadmin") {
+    return res.status(403).json({ message: "Forbidden, admin only" });
+  }
+  next();
+};
+
+// Middleware: check superadmin role
+const superAdminMiddleware = (req, res, next) => {
+  if (req.user.role !== "superadmin") {
+    return res.status(403).json({ message: "Forbidden, superadmin only" });
+  }
+  next();
+};
+
+// Signup route (normal user signup)
+app.post("/signup", async (req, res) => {
+  const { fullName, email, username, password } = req.body;
+  if (!fullName || !email || !username || !password)
+    return res.status(400).json({ message: "All fields are required" });
+
+  try {
+    const existingUser = await User.findOne({ $or: [{ email }, { username }] });
+    if (existingUser)
+      return res.status(400).json({ message: "Email or username already exists" });
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const user = new User({
+      fullName,
+      email,
+      username,
+      password: hashedPassword,
+      role: "user", // normal user
     });
-  })
-  .catch((error) => {
-    console.error("Error starting the server:", error);
-  });
+
+    await user.save();
+
+    return res.status(201).json({ message: "User created" });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: "Server error" });
+  }
+});
+app.get("/users", authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    // Only users with role "user"
+    const users = await User.find({ role: "user" }, "fullName email username role marks");
+    res.json(users);
+  } catch (err) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
 
 
+// Get all admins (superadmin only)
+app.get("/admins", authMiddleware, superAdminMiddleware, async (req, res) => {
+  try {
+    // Find all users with role "admin"
+    const admins = await User.find({ role: "admin" }, "fullName email username");
+    res.json(admins);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
+  }
+});
 
+// Superadmin route: create new admin user
+app.post("/add-admin", authMiddleware, superAdminMiddleware, async (req, res) => {
+  const { fullName, email, username, password } = req.body;
+  if (!fullName || !email || !username || !password)
+    return res.status(400).json({ message: "All fields are required" });
+
+  try {
+    const existingUser = await User.findOne({ $or: [{ email }, { username }] });
+    if (existingUser)
+      return res.status(400).json({ message: "Email or username already exists" });
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const adminUser = new User({
+      fullName,
+      email,
+      username,
+      password: hashedPassword,
+      role: "admin", // must be admin role
+    });
+
+    await adminUser.save();
+
+    return res.status(201).json({ message: "Admin user created" });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Login route
+app.post("/login", async (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password)
+    return res.status(400).json({ message: "Username and password required" });
+
+  try {
+    const user = await User.findOne({ username });
+    if (!user) return res.status(400).json({ message: "Invalid credentials" });
+
+    const valid = await bcrypt.compare(password, user.password);
+    if (!valid) return res.status(400).json({ message: "Invalid credentials" });
+
+    const token = jwt.sign(
+      { id: user._id, username: user.username, role: user.role },
+      JWT_SECRET,
+      { expiresIn: "1d" }
+    );
+
+    return res.json({ token, username: user.username, role: user.role });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: "Server error" });
+  }
+});
+// Get all questions (any logged in user)
+app.get("/questions", authMiddleware, async (req, res) => {
+  try {
+    const questions = await Question.find({}, "-correctAnswer"); // hide correctAnswer from user
+    res.json(questions);
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Admin CRUD on questions
+
+// Create question
+app.post("/questions", authMiddleware, adminMiddleware, async (req, res) => {
+  const { question, options, correctAnswer } = req.body;
+  if (!question || !options || !correctAnswer)
+    return res.status(400).json({ message: "All fields required" });
+
+  try {
+    const newQ = new Question({ question, options, correctAnswer });
+    await newQ.save();
+    res.status(201).json(newQ);
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+// Admin route: get all questions including correctAnswer
+app.get("/questions/admin", authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const questions = await Question.find({}); // includes correctAnswer
+    res.json(questions);
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Update question
+app.put("/questions/:id", authMiddleware, adminMiddleware, async (req, res) => {
+  const { id } = req.params;
+  const { question, options, correctAnswer } = req.body;
+
+  try {
+    const updatedQ = await Question.findByIdAndUpdate(
+      id,
+      { question, options, correctAnswer },
+      { new: true }
+    );
+    if (!updatedQ) return res.status(404).json({ message: "Question not found" });
+    res.json(updatedQ);
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Delete question
+app.delete("/questions/:id", authMiddleware, adminMiddleware, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const deletedQ = await Question.findByIdAndDelete(id);
+    if (!deletedQ) return res.status(404).json({ message: "Question not found" });
+    res.json({ message: "Question deleted" });
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Submit answers and update user marks
+app.post("/submit", authMiddleware, async (req, res) => {
+  const { answers } = req.body; // [{ questionId, selectedAnswer }]
+
+  try {
+    const questions = await Question.find({ _id: { $in: answers.map(a => a.questionId) } });
+
+    let score = 0;
+    answers.forEach(({ questionId, selectedAnswer }) => {
+      const q = questions.find(quest => quest._id.toString() === questionId);
+      if (q && q.correctAnswer === selectedAnswer) score++;
+    });
+
+    await User.findByIdAndUpdate(req.user.id, { marks: score });
+
+    res.json({ score });
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// Get user marks (user or admin)
+app.get("/marks/:username", authMiddleware, async (req, res) => {
+  const { username } = req.params;
+
+  if (req.user.username !== username && req.user.role !== "admin") {
+    return res.status(403).json({ message: "Forbidden" });
+  }
+
+  try {
+    const user = await User.findOne({ username });
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    res.json({ username: user.username, marks: user.marks });
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});

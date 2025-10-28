@@ -1,131 +1,76 @@
-import React, { useState, useEffect } from "react";
-import './App.css';  // Make sure your CSS file is imported
+import React, { useState } from "react";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import './App.css';
 
-const API_URL = "http://localhost:5000/tasks";
+import SuperadminDashboard from "./SuperadminDashboard";
+import Signup from "./Signup";
+import Login from "./Login";
+import UserDashboard from "./UserDashboard";
+import AdminDashboard from "./AdminDashboard";
 
-export default function App() {
-  const [tasks, setTasks] = useState([]);
-  const [text, setText] = useState("");
-  const [editingTask, setEditingTask] = useState(null);
+function App() {
+  // Auth state: store user info and token
+  const [auth, setAuth] = useState(() => {
+    const token = localStorage.getItem("token");
+    const username = localStorage.getItem("username");
+    const role = localStorage.getItem("role");
+    return token ? { token, username, role } : null;
+  });
 
-  useEffect(() => {
-    fetch(API_URL)
-      .then((res) => res.json())
-      .then((data) => {
-        setTasks(data);
-      })
-      .catch((error) => {
-        console.error("Error fetching tasks:", error);
-      });
-  }, []);
-
-  const addTask = async () => {
-    if (!text.trim()) return;
-    try {
-      const res = await fetch(API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-      const newTask = await res.json();
-      setTasks([...tasks, newTask]);
-      setText("");
-    } catch (error) {
-      console.error("Error adding task:", error);
-    }
+  // Login function sets auth and localStorage
+  const login = ({ token, username, role }) => {
+    localStorage.setItem("token", token);
+    localStorage.setItem("username", username);
+    localStorage.setItem("role", role);
+    setAuth({ token, username, role });
   };
 
-  const completeTask = async (id) => {
-    try {
-      await fetch(`${API_URL}/${id}`, { method: "PUT" });
-      setTasks(tasks.map((task) =>
-        task._id === id ? { ...task, completed: true } : task
-      ));
-    } catch (error) {
-      console.error("Error completing task:", error);
-    }
-  };
-
-  const deleteTask = async (id) => {
-    try {
-      await fetch(`${API_URL}/${id}`, { method: "DELETE" });
-      setTasks(tasks.filter((task) => task._id !== id));
-    } catch (error) {
-      console.error("Error deleting task:", error);
-    }
-  };
-
-  const editTask = async () => {
-    if (!text.trim() || !editingTask) return;
-    try {
-      await fetch(`${API_URL}/update/${editingTask._id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-      setTasks(tasks.map((task) =>
-        task._id === editingTask._id ? { ...task, text } : task
-      ));
-      setText("");
-      setEditingTask(null);
-    } catch (error) {
-      console.error("Error updating task:", error);
-    }
+  // Logout clears auth and localStorage
+  const logout = () => {
+    localStorage.clear();
+    setAuth(null);
   };
 
   return (
-    <div className="app">
-      <h1>React To-Do List</h1>
-      <div className="input-container">
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={editingTask ? "Update task" : "New task"}
-          className="input-field"
-        />
-        <button onClick={editingTask ? editTask : addTask} className="button">
-          {editingTask ? "Update Task" : "Add Task"}
-        </button>
-      </div>
-
-      <ul className="task-list">
-        {tasks && tasks.length > 0 ? (
-          tasks.map((task) => (
-            <li key={task._id} className={`task-item ${task.completed ? 'completed' : ''}`}>
-              {task.completed ? (
-                <s>{task.text}</s>
-              ) : (
-                <>
-                  {task.text}
-                  <button
-                    onClick={() => completeTask(task._id)}
-                    className="complete-button"
-                  >
-                    Complete
-                  </button>
-                  <button
-                    onClick={() => {
-                      setEditingTask(task);
-                      setText(task.text);
-                    }}
-                    className="edit-button"
-                  >
-                    Edit
-                  </button>
-                </>
-              )}
-              <button
-                onClick={() => deleteTask(task._id)}
-                className="delete-button"
-              >
-                Delete
-              </button>
-            </li>
-          ))
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={auth ? (
+          auth.role === "superadmin" ? <Navigate to="/superadmin" /> :
+          auth.role === "admin" ? <Navigate to="/admin" /> :
+          <Navigate to="/dashboard" />
         ) : (
-          <p>No tasks available</p>
-        )}
-      </ul>
-    </div>
+          <Navigate to="/login" />
+        )} />
+        
+        <Route path="/signup" element={<Signup login={login} />} />
+        <Route path="/login" element={<Login login={login} />} />
+
+        <Route path="/dashboard" element={
+          auth && auth.role === "user" ? (
+            <UserDashboard auth={auth} logout={logout} />
+          ) : (
+            <Navigate to="/login" />
+          )
+        } />
+
+        <Route path="/admin" element={
+          auth && auth.role === "admin" ? (
+            <AdminDashboard auth={auth} logout={logout} />
+          ) : (
+            <Navigate to="/login" />
+          )
+        } />
+
+        <Route path="/superadmin" element={
+          auth && auth.role === "superadmin" ? (
+            <SuperadminDashboard auth={auth} logout={logout} />
+          ) : (
+            <Navigate to="/login" />
+          )
+        } />
+      </Routes>
+    </BrowserRouter>
   );
 }
+
+export default App;
